@@ -2,7 +2,7 @@
   "expo": {
     "name": "NEXGENN Restaurant",
     "slug": "nexgenn-restaurant",
-    "version": "2.1.0",
+    "version": "2.2.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -53,6 +53,7 @@
         "android.permission.ACCESS_NETWORK_STATE"
       ],
       "package": "com.alphalize.restaurant",
+      "versionCode": 2,
       "allowBackup": false,
       "config": {
         "googleMaps": {
@@ -85,9 +86,9 @@
     },
     "extra": {
       "eas": {
-        "projectId": "b37cfa1c-220b-4080-a049-e28b606c3b21"
+        "projectId": "1acc57c6-2ea9-4da9-bd51-994a6746a270"
       }
     },
-    "owner": "donav"
+    "owner": "koweye"
   }
 }
