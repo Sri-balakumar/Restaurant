@@ -129,7 +129,7 @@ export async function deliverRenderedJobs(jobs, label = 'print') {
       job.printer_port,
       b64ToBytes(job.data_b64),
     );
-    results.push({ ip: job.printer_ip, port: job.printer_port, ...res });
+    results.push({ ip: job.printer_ip, port: job.printer_port, name: job.printer_name || '', ...res });
     // Best-effort: keep a viewable copy on this device (rolling 20). Server
     // doesn't store images for the app path — the printing device owns it.
     if (res.ok && job.png_b64) {
@@ -139,9 +139,20 @@ export async function deliverRenderedJobs(jobs, label = 'print') {
 
   const failed = results.filter((r) => !r.ok);
   if (failed.length) {
+    // Plain-language message: what printed, and which printer could not be reached.
+    const label = (r) => (r.name ? `${r.name} (${r.ip})` : r.ip);
+    const reason = (r) =>
+      /timeout|refused|unreachable|connect/i.test(String(r.error || ''))
+        ? 'printer is off or on another Wi-Fi'
+        : String(r.error || 'unknown error');
+    const okOnes = results.filter((r) => r.ok);
+    const lines = [];
+    if (okOnes.length) lines.push(`Printed on ${okOnes.map((r) => r.name || r.ip).join(', ')}.`);
+    failed.forEach((f) => lines.push(`Could not reach ${label(f)}: ${reason(f)}.`));
     return {
       success: false,
-      error: failed.map((f) => `${f.ip}:${f.port} — ${f.error}`).join('; '),
+      partial: okOnes.length > 0,
+      error: lines.join('\n'),
       results,
     };
   }

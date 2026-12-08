@@ -8,23 +8,14 @@
  */
 
 import React, { useMemo, useState, useEffect, useCallback } from 'react';
-import {
-  View,
-  Text,
-  ScrollView,
-  TouchableOpacity,
-  Alert,
-  Platform,
-  StatusBar,
-  StyleSheet,
-  ActivityIndicator,
-} from 'react-native';
+import { View, Text, ScrollView, TouchableOpacity, Platform, StatusBar, StyleSheet, ActivityIndicator } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import kotService, { callKw } from '../../../../api/services/kotService';
 import { updatePosOrderFields, toOdooUtcDatetime } from '../../../../api/services/generalApi';
 import useTranslation from '../../../../hooks/useTranslation';
 
+import { appAlert } from '@components/Modal/AppAlert';
 // ── Snapshot store (tracks what was already printed) ───────────
 const _snapshots = {};
 
@@ -225,7 +216,7 @@ const KitchenBillPreview = ({ navigation, route }) => {
           : mapped);
 
         if (!printItems.length) {
-          Alert.alert(t.addItem, t.nothingToPrint);
+          appAlert(t.addItem, t.nothingToPrint);
           return;
         }
 
@@ -270,20 +261,20 @@ const KitchenBillPreview = ({ navigation, route }) => {
 
         const result = await kotService.printKot(kotData);
 
-        if (snapshotKey) setSnapshot(snapshotKey, items);
-
         if (result && result.success !== false) {
-          Alert.alert(t.kotPrinted, t.kotSentToPrinter);
+          // Only a successful print counts: a failed one keeps the items as "New Items".
+          if (snapshotKey) setSnapshot(snapshotKey, items);
+          appAlert(t.kotPrinted, t.kotSentToPrinter);
         } else {
           const errMsg = result?.error || 'Failed to print KOT';
           if (errMsg.includes("doesn't exist") || errMsg.includes('does not exist')) {
-            Alert.alert(t.moduleNotInstalled, t.kotModuleNotInstalled);
+            appAlert(t.moduleNotInstalled, t.kotModuleNotInstalled);
           } else {
-            Alert.alert(t.printError, errMsg);
+            appAlert(result?.partial ? 'Printed with a problem' : t.printError, errMsg);
           }
         }
       } catch (e) {
-        Alert.alert(t.printError, e.message || 'Failed to print KOT');
+        appAlert(t.printError, e.message || 'Failed to print KOT');
       } finally {
         setPrintingMode(null);
       }
