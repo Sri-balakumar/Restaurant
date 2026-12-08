@@ -1613,6 +1613,8 @@ const POSProducts = ({ navigation, route }) => {
         quantity: qtyOverride,
         imageUrl: p.imageUrl || p.image_url || p.image || '',
         taxes_id: Array.isArray(p.taxes_id) ? p.taxes_id : [],
+        pos_categ_ids: Array.isArray(p.pos_categ_ids) ? p.pos_categ_ids : [],
+        pos_categ_id: p.pos_categ_id,
         note: note.trim(),
       };
       addProduct(product);
@@ -1665,6 +1667,8 @@ const POSProducts = ({ navigation, route }) => {
           quantity: qtyOverride,
           imageUrl: p.imageUrl || p.image_url || p.image || '',
           taxes_id: Array.isArray(p.taxes_id) ? p.taxes_id : [],
+          pos_categ_ids: Array.isArray(p.pos_categ_ids) ? p.pos_categ_ids : [],
+          pos_categ_id: p.pos_categ_id,
         };
         addProduct(product);
 

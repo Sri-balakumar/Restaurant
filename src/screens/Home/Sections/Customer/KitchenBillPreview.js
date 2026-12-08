@@ -21,7 +21,7 @@ import {
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import kotService from '../../../../api/services/kotService';
+import kotService, { callKw } from '../../../../api/services/kotService';
 import { updatePosOrderFields, toOdooUtcDatetime } from '../../../../api/services/generalApi';
 import useTranslation from '../../../../hooks/useTranslation';
 
@@ -147,9 +147,33 @@ const KitchenBillPreview = ({ navigation, route }) => {
       return typeof pc[0] === 'object' ? (pc[0]?.id ?? null) : pc[0];
     }
     if (Array.isArray(it.pos_categ_id)) return it.pos_categ_id[0] ?? null;
-    if (it.pos_categ_id != null) return it.pos_categ_id;
-    if (Array.isArray(it.categ_id)) return it.categ_id[0] ?? null;
+    if (typeof it.pos_categ_id === 'number') return it.pos_categ_id;
+    // categ_id is the product category, not a POS category: never use it for routing.
     return null;
+  };
+
+  // Odoo product id of a cart item (cart ids can be "odoo_line_5" or "12_1700000000").
+  const productIdOf = (it) => {
+    const v = it.remoteId ?? it.product_id;
+    const id = Array.isArray(v) ? v[0] : v;
+    return Number.isInteger(id) ? id : null;
+  };
+
+  // Fill in missing POS categories from Odoo (reopened orders don't carry them).
+  const fillCategories = async (list) => {
+    const missing = [...new Set(list.filter((it) => it.category_id == null && it.product_id).map((it) => it.product_id))];
+    if (!missing.length) return list;
+    try {
+      const rows = await callKw('product.product', 'read', [missing], { fields: ['pos_categ_ids'] });
+      const byId = {};
+      (rows || []).forEach((r) => { byId[r.id] = Array.isArray(r.pos_categ_ids) ? r.pos_categ_ids[0] : null; });
+      return list.map((it) => (it.category_id == null && byId[it.product_id] != null
+        ? { ...it, category_id: byId[it.product_id] }
+        : it));
+    } catch (e) {
+      console.warn('[KOT] category lookup failed:', e?.message || e);
+      return list;
+    }
   };
 
   // ── Map items to display format ──────────────────────────────
@@ -161,6 +185,7 @@ const KitchenBillPreview = ({ navigation, route }) => {
         qty: Number(it.quantity ?? it.qty ?? 1),
         note: it.note || '',
         category_id: catIdOf(it),
+        product_id: productIdOf(it),
       })),
     [items],
   );
@@ -175,6 +200,7 @@ const KitchenBillPreview = ({ navigation, route }) => {
       qty: Number(it.quantity ?? it.qty ?? 1),
       note: it.note || '',
       category_id: catIdOf(it),
+      product_id: productIdOf(it),
     }));
   }, [snapshotKey, items, mapped]);
 
@@ -194,9 +220,9 @@ const KitchenBillPreview = ({ navigation, route }) => {
     async ({ deltaOnly = true } = {}) => {
       setPrintingMode(deltaOnly ? 'addons' : 'full');
       try {
-        const printItems = deltaOnly
+        const printItems = await fillCategories(deltaOnly
           ? (deltaItems.length ? deltaItems : mapped)
-          : mapped;
+          : mapped);
 
         if (!printItems.length) {
           Alert.alert(t.addItem, t.nothingToPrint);
