@@ -1,6 +1,7 @@
 // navigation/TabNavigator.js
-import React, { useRef } from 'react';
-import { View, Text, Alert, TouchableOpacity, Image, StyleSheet, Animated } from 'react-native';
+import React, { useRef, useEffect, useCallback } from 'react';
+import { View, Text, Alert, TouchableOpacity, Image, StyleSheet, Animated, AppState } from 'react-native';
+import { CommonActions, useNavigation } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { MaterialIcons } from '@expo/vector-icons';
 import { HomeScreen, ProfileScreen } from '@screens';
@@ -11,6 +12,9 @@ import { clearPosConfigCache } from '@api/services/kotService';
 import { FONT_FAMILY } from '@constants/theme';
 import { useTranslation } from '@hooks';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import * as deviceApi from '@api/services/deviceApi';
+import { getDeviceName } from '@utils/deviceInfo';
+import { showToastMessage } from '@components/Toast';
 
 const Tab = createBottomTabNavigator();
 const ORANGE = '#F47B20';
@@ -81,6 +85,63 @@ const CustomTabBar = ({ state, descriptors, navigation, t, handleLogout }) => {
 const AppNavigator = () => {
   const logoutStore = useAuthStore((state) => state.logout);
   const { t } = useTranslation();
+  const rootNavigation = useNavigation();
+
+  // In-app block/deactivate watcher. Splash gates on cold start; this catches a
+  // device blocked/deactivated in Odoo while the app is in use. Checks on entry,
+  // every 60 s and when the app returns to the foreground. Offline → no action.
+  const checkDeviceStatus = useCallback(async () => {
+    try {
+      const [uuid, url, db, registered] = await Promise.all([
+        AsyncStorage.getItem('device_uuid'),
+        AsyncStorage.getItem('device_server_url'),
+        AsyncStorage.getItem('device_db_name'),
+        AsyncStorage.getItem('device_registered'),
+      ]);
+      if (!uuid || !url || !db || registered !== 'true') return;
+
+      const res = await deviceApi.initDevice({
+        baseUrl: url,
+        databaseName: db,
+        deviceId: uuid,
+        deviceName: getDeviceName(),
+      });
+      const status = res?.status;
+      if (status === 'blocked' || status === 'deactivated') {
+        try { clearProductCache(); } catch (_) {}
+        try { clearPosConfigCache(); } catch (_) {}
+        try { await AsyncStorage.multiRemove(['device_registered', 'userData', 'odoo_session_id']); } catch (_) {}
+        try {
+          const allKeys = await AsyncStorage.getAllKeys();
+          const cartKeys = allKeys.filter((k) => k.startsWith('cart_'));
+          if (cartKeys.length > 0) await AsyncStorage.multiRemove(cartKeys);
+        } catch (_) {}
+        try { logoutStore(); } catch (_) {}
+        showToastMessage(
+          status === 'blocked'
+            ? `Device blocked (Serial ${res?.serial_no || '—'}). Contact your administrator.`
+            : "This device's session ended. Please register it again."
+        );
+        rootNavigation.dispatch(
+          CommonActions.reset({ index: 0, routes: [{ name: 'DeviceSetup' }] })
+        );
+      }
+    } catch (_) {
+      // Offline / unreachable — can't verify, so don't kick the user out.
+    }
+  }, [rootNavigation, logoutStore]);
+
+  useEffect(() => {
+    checkDeviceStatus();
+    const interval = setInterval(checkDeviceStatus, 60000);
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') checkDeviceStatus();
+    });
+    return () => {
+      clearInterval(interval);
+      sub.remove();
+    };
+  }, [checkDeviceStatus]);
 
   const handleLogout = (navigation) => {
     Alert.alert(t.logoutConfirmTitle, t.logoutConfirmMessage, [

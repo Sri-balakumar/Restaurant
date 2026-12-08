@@ -9,6 +9,8 @@ import Constants from 'expo-constants'
 import { getConfig } from '@utils/config';
 import { useCurrencyStore } from '@stores/currency';
 import * as deviceApi from '@api/services/deviceApi';
+import { getDeviceName } from '@utils/deviceInfo';
+import { showToastMessage } from '@components/Toast';
 
 const SplashScreen = () => {
     const navigation = useNavigation();
@@ -56,58 +58,58 @@ const SplashScreen = () => {
             const deviceDbName = pairs[2][1];
             const deviceRegistered = pairs[3][1];
 
-            if (!deviceServerUrl || !deviceDbName) {
-                // First launch — device not configured yet
+            // First launch, never finished registration, or the old 'skipped'
+            // value (no longer supported) → Device Setup.
+            if (!deviceServerUrl || !deviceDbName || deviceRegistered !== 'true') {
                 navigation.reset({ index: 0, routes: [{ name: 'DeviceSetup' }] });
                 return;
             }
 
-            // Step 2a: Module was skipped — go straight to login/app
-            if (deviceRegistered === 'skipped') {
-                const storedUserData = await AsyncStorage.getItem('userData');
-                if (storedUserData) {
-                    const userData = JSON.parse(storedUserData);
-                    if (userData?.session_id) {
-                        await AsyncStorage.setItem('odoo_session_id', userData.session_id);
+            // Step 2: heartbeat + status gate. A blocked or deactivated device is
+            // sent back to Device Setup. Bounded by 6 s; offline → proceed.
+            if (deviceUuid) {
+                try {
+                    const initRes = await Promise.race([
+                        deviceApi.initDevice({
+                            baseUrl: deviceServerUrl,
+                            databaseName: deviceDbName,
+                            deviceId: deviceUuid,
+                            deviceName: getDeviceName(),
+                        }),
+                        new Promise((resolve) => setTimeout(() => resolve(null), 6000)),
+                    ]);
+                    const status = initRes?.status;
+                    if (status === 'blocked' || status === 'deactivated') {
+                        try { await AsyncStorage.removeItem('device_registered'); } catch (_) {}
+                        showToastMessage(
+                            status === 'blocked'
+                                ? `Device blocked (Serial ${initRes?.serial_no || '—'}). Contact your administrator.`
+                                : "This device's session ended. Please register it again."
+                        );
+                        navigation.reset({ index: 0, routes: [{ name: 'DeviceSetup' }] });
+                        return;
                     }
-                    setLoggedInUser(userData);
-                    navigation.reset({ index: 0, routes: [{ name: 'AppNavigator' }] });
-                } else {
-                    navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
+                } catch (_) {
+                    // Server unreachable — can't verify status, proceed as normal.
                 }
-                return;
             }
 
-            // Step 2b: Try to ping Odoo to refresh last_login, but don't block the user
-            // If device was previously registered (deviceRegistered === 'true'), always proceed
-            // to Login/App regardless of network outcome.
+            // Step 3: device approved — restore user session if any, else Login
+            let userData = null;
             try {
-                await deviceApi.initDevice({
-                    baseUrl: deviceServerUrl,
-                    databaseName: deviceDbName,
-                    deviceId: deviceUuid,
-                    deviceName: 'NexGen Restaurant App',
-                });
-            } catch (_) {
-                // Network unreachable or module missing — proceed anyway if previously registered
-            }
-
-            if (deviceRegistered === 'true') {
-                // Device was registered before — go straight to Login or App
                 const storedUserData = await AsyncStorage.getItem('userData');
-                if (storedUserData) {
-                    const userData = JSON.parse(storedUserData);
-                    if (userData?.session_id) {
-                        await AsyncStorage.setItem('odoo_session_id', userData.session_id);
-                    }
-                    setLoggedInUser(userData);
-                    navigation.reset({ index: 0, routes: [{ name: 'AppNavigator' }] });
-                } else {
-                    navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
+                if (storedUserData) userData = JSON.parse(storedUserData);
+            } catch (_) {
+                userData = null;
+            }
+            if (userData) {
+                if (userData?.session_id) {
+                    await AsyncStorage.setItem('odoo_session_id', userData.session_id);
                 }
+                setLoggedInUser(userData);
+                navigation.reset({ index: 0, routes: [{ name: 'AppNavigator' }] });
             } else {
-                // Never completed registration — go to setup
-                navigation.reset({ index: 0, routes: [{ name: 'DeviceSetup' }] });
+                navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
             }
         }
         if (fontsLoaded) {
