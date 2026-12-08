@@ -41,6 +41,36 @@ export async function getHardwareId() {
   }
 }
 
+/**
+ * On a server with several databases, Odoo only knows the module's /device/*
+ * routes once the session has picked a database; without it they answer 404.
+ * Opening /web/login?db=<name> sets that in the session cookie (no login needed).
+ * Never throws.
+ */
+async function bindDatabase(base, databaseName) {
+  if (!databaseName) return;
+  try {
+    await axios.get(`${base}/web/login?db=${encodeURIComponent(databaseName)}`, {
+      timeout: TIMEOUT_MS,
+      withCredentials: true,
+      maxRedirects: 5,
+      validateStatus: () => true,
+    });
+  } catch (_) {}
+}
+
+/** POST a device JSON-RPC call; on 404, pick the database and try once more. */
+async function postDevice(base, path, databaseName, params) {
+  const opts = { headers: JSONRPC_HEADERS, timeout: TIMEOUT_MS, withCredentials: true };
+  try {
+    return await axios.post(`${base}${path}`, jsonrpcBody(params), opts);
+  } catch (err) {
+    if (err?.response?.status !== 404) throw err;
+    await bindDatabase(base, databaseName);
+    return axios.post(`${base}${path}`, jsonrpcBody(params), opts);
+  }
+}
+
 function jsonrpcBody(params) {
   return { jsonrpc: '2.0', method: 'call', params };
 }
@@ -99,19 +129,15 @@ export async function fetchDatabases(baseUrl) {
  * - Error → { registered: false, error: "..." }
  */
 export async function initDevice({ baseUrl, databaseName, deviceId, deviceName }) {
-  const url = `${normalizeUrl(baseUrl)}/device/init`;
+  const base = normalizeUrl(baseUrl);
   const hardwareId = await getHardwareId();
-  const res = await axios.post(
-    url,
-    jsonrpcBody({
-      base_url: normalizeUrl(baseUrl),
-      database_name: databaseName,
-      device_id: deviceId,
-      device_name: deviceName || DEFAULT_DEVICE_NAME,
-      hardware_id: hardwareId || null,
-    }),
-    { headers: JSONRPC_HEADERS, timeout: TIMEOUT_MS }
-  );
+  const res = await postDevice(base, '/device/init', databaseName, {
+    base_url: base,
+    database_name: databaseName,
+    device_id: deviceId,
+    device_name: deviceName || DEFAULT_DEVICE_NAME,
+    hardware_id: hardwareId || null,
+  });
   return res.data?.result || { registered: false, error: 'Empty response from server' };
 }
 
@@ -124,11 +150,8 @@ export async function deactivateDevice({ baseUrl, databaseName, deviceId }) {
   const url = `${normalizeUrl(baseUrl)}/device/deactivate`;
   console.log('[DEVICE] deactivateDevice -> calling', { url, databaseName, deviceId });
   try {
-    const res = await axios.post(
-      url,
-      jsonrpcBody({ device_id: deviceId, database_name: databaseName }),
-      { headers: JSONRPC_HEADERS, timeout: TIMEOUT_MS }
-    );
+    const res = await postDevice(normalizeUrl(baseUrl), '/device/deactivate', databaseName,
+      { device_id: deviceId, database_name: databaseName });
     const result = res.data?.result || { success: false };
     console.log('[DEVICE] deactivateDevice <- response', result);
     return result;
@@ -175,21 +198,17 @@ export async function registerDevice({ baseUrl, databaseName, deviceId, deviceNa
  */
 export async function registerFromScan({ baseUrl, databaseName, deviceId, deviceName, recordId, code, hardwareId }) {
   const base = normalizeUrl(baseUrl);
-  const res = await axios.post(
-    `${base}/device/register-from-scan`,
-    jsonrpcBody({
-      device_id: deviceId,
-      device_name: deviceName || DEFAULT_DEVICE_NAME,
-      database_name: databaseName,
-      base_url: base,
-      record_id: recordId || null,
-      // One-time registration code (pasted, or "c" from the QR). Older
-      // servers ignore it and use record_id.
-      code: code || null,
-      hardware_id: hardwareId || null,
-    }),
-    { headers: JSONRPC_HEADERS, timeout: TIMEOUT_MS }
-  );
+  const res = await postDevice(base, '/device/register-from-scan', databaseName, {
+    device_id: deviceId,
+    device_name: deviceName || DEFAULT_DEVICE_NAME,
+    database_name: databaseName,
+    base_url: base,
+    record_id: recordId || null,
+    // One-time registration code (pasted, or "c" from the QR). Older
+    // servers ignore it and use record_id.
+    code: code || null,
+    hardware_id: hardwareId || null,
+  });
   return res.data?.result || { status: 'error', message: 'Empty response from server' };
 }
 
@@ -243,11 +262,8 @@ export async function isModuleInstalled(baseUrl, db, uid, password, moduleName) 
  */
 export async function lookupDevice(baseUrl, deviceUUID, databaseName) {
   const base = normalizeUrl(baseUrl);
-  const res = await axios.post(
-    `${base}/device/lookup`,
-    jsonrpcBody({ mac_address: deviceUUID, database_name: databaseName }),
-    { headers: JSONRPC_HEADERS, timeout: TIMEOUT_MS }
-  );
+  const res = await postDevice(base, '/device/lookup', databaseName,
+    { mac_address: deviceUUID, database_name: databaseName });
   return res.data?.result || { status: 'error', message: 'Empty response from server' };
 }
 
@@ -259,15 +275,11 @@ export async function lookupDevice(baseUrl, deviceUUID, databaseName) {
  */
 export async function activateDevice(baseUrl, deviceUUID, databaseName) {
   const base = normalizeUrl(baseUrl);
-  const res = await axios.post(
-    `${base}/device/activate`,
-    jsonrpcBody({
-      mac_address: deviceUUID,
-      database_name: databaseName,
-      device_id: deviceUUID,
-      base_url: base,
-    }),
-    { headers: JSONRPC_HEADERS, timeout: TIMEOUT_MS }
-  );
+  const res = await postDevice(base, '/device/activate', databaseName, {
+    mac_address: deviceUUID,
+    database_name: databaseName,
+    device_id: deviceUUID,
+    base_url: base,
+  });
   return res.data?.result || { status: 'error', message: 'Empty response from server' };
 }
