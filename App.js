@@ -13,6 +13,7 @@ import StackNavigator from '@navigation/StackNavigator';
 import { Provider } from 'react-native-paper';
 import * as Font from 'expo-font';
 import { NetworkErrorModal } from '@components/NetworkError';
+import { AppAlertHost } from '@components/Modal/AppAlert';
 import { installNetworkInterceptor } from '@api/utils/networkInterceptor';
 
 installNetworkInterceptor();
@@ -65,6 +66,7 @@ export default function App() {
             </BottomSheetModalProvider>
             <Toast config={CustomToast} />
             <NetworkErrorModal />
+            <AppAlertHost />
           </SafeAreaProvider>
         </NavigationContainer>
       </Provider>
