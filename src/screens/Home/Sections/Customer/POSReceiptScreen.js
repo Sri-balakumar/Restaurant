@@ -9,6 +9,7 @@ import { Alert } from 'react-native';
 import { createInvoiceOdoo } from '@api/services/generalApi';
 import { useTranslation } from '@hooks';
 
+import { appAlert } from '@components/Modal/AppAlert';
 const POSReceiptScreen = ({ navigation, route }) => {
   const { orderId, products = [], customer, amount, paymentMode, invoiceChecked } = route?.params || {};
   const { t } = useTranslation();
@@ -17,16 +18,16 @@ const POSReceiptScreen = ({ navigation, route }) => {
         // Prepare invoice data
         const partnerId = (customer && (customer.id || customer.partner_id || customer.partner_id?.id)) || null;
         if (!partnerId) {
-          Alert.alert(t.missingCustomer, t.cannotCreateInvoice);
+          appAlert(t.missingCustomer, t.cannotCreateInvoice);
           return;
         }
         const invoiceProducts = (products || []).map(p => ({ id: p.id, name: p.name, quantity: p.quantity || p.qty || 1, price: p.price }));
         (async () => {
           try {
             const resp = await createInvoiceOdoo({ partnerId, products: invoiceProducts });
-            Alert.alert(t.invoiceCreated, `${t.invoiceCreatedWithId} ${resp.id}`);
+            appAlert(t.invoiceCreated, `${t.invoiceCreatedWithId} ${resp.id}`);
           } catch (err) {
-            Alert.alert(t.invoiceError, err.message || 'Failed to create invoice');
+            appAlert(t.invoiceError, err.message || 'Failed to create invoice');
           }
         })();
       }

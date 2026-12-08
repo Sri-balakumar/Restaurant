@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { View, Text, StyleSheet, Alert, FlatList, ActivityIndicator, Image, Animated, TouchableOpacity, Platform } from 'react-native';
+import { View, Text, StyleSheet, FlatList, ActivityIndicator, Image, Animated, TouchableOpacity, Platform } from 'react-native';
 import { SafeAreaView } from '@components/containers';
 import { NavigationHeader } from '@components/Header';
 import { Button } from '@components/common/Button';
 import { fetchPOSRegisters, fetchPOSSessions, createPOSSesionOdoo, closePOSSesionOdoo } from '@api/services/generalApi';
 import { useTranslation } from '@hooks';
 
+import { appAlert } from '@components/Modal/AppAlert';
 // 3D Animated Card wrapper
 const Card3D = ({ children, style, delay = 0 }) => {
   const scaleAnim = useRef(new Animated.Value(0.92)).current;
@@ -60,21 +61,21 @@ const POSRegister = ({ navigation }) => {
     try {
       const resp = await createPOSSesionOdoo({ configId: register.id });
       if (resp && resp.error) {
-        Alert.alert(t.error, resp.error.message || t.failedToOpenRegister);
+        appAlert(t.error, resp.error.message || t.failedToOpenRegister);
       } else {
-        Alert.alert(t.registerOpened, `Session ID: ${resp.result}`);
+        appAlert(t.registerOpened, `Session ID: ${resp.result}`);
         const sessions = await fetchPOSSessions({ state: 'opened' });
         setOpenSessions(sessions);
       }
     } catch (err) {
-      Alert.alert(t.error, err?.message || t.failedToOpenRegister);
+      appAlert(t.error, err?.message || t.failedToOpenRegister);
     } finally {
       setLoading(false);
     }
   };
 
   const handleCloseRegisterSession = async (sessionId) => {
-    Alert.alert(
+    appAlert(
       t.closeRegister,
       t.closeRegisterConfirm,
       [
@@ -87,14 +88,14 @@ const POSRegister = ({ navigation }) => {
             try {
               const resp = await closePOSSesionOdoo({ sessionId });
               if (resp && resp.error) {
-                Alert.alert(t.error, resp.error.message || t.failedToCloseRegister);
+                appAlert(t.error, resp.error.message || t.failedToCloseRegister);
               } else {
-                Alert.alert(t.registerClosed, t.sessionClosedSuccess);
+                appAlert(t.registerClosed, t.sessionClosedSuccess);
                 const sessions = await fetchPOSSessions({ state: 'opened' });
                 setOpenSessions(sessions);
               }
             } catch (err) {
-              Alert.alert(t.error, err?.message || t.failedToCloseRegister);
+              appAlert(t.error, err?.message || t.failedToCloseRegister);
             } finally {
               setLoading(false);
             }

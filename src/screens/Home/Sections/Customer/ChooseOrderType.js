@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator, Alert, Animated, Platform, Image, Dimensions } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator, Animated, Platform, Image, Dimensions } from 'react-native';
 
 import { SafeAreaView } from '@components/containers';
 import { NavigationHeader } from '@components/Header';
@@ -8,6 +8,7 @@ import { useTranslation } from '@hooks';
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 import { createDraftPosOrderOdoo, fetchPosPresets } from '@api/services/generalApi';
 
+import { appAlert } from '@components/Modal/AppAlert';
 // 3D Animated Card
 const Card3D = ({ children, style, delay = 0 }) => {
   const scale = useRef(new Animated.Value(0.88)).current;
@@ -79,7 +80,7 @@ const ChooseOrderType = ({ navigation, route }) => {
       });
     } catch (err) {
       console.error('goTakeaway error', err);
-      Alert.alert(t.error, err?.message || t.failedToStartTakeaway);
+      appAlert(t.error, err?.message || t.failedToStartTakeaway);
     } finally {
       setLoading(false);
     }

@@ -1,5 +1,5 @@
 import React, { useEffect, useCallback, useState, useMemo, useRef } from 'react';
-import { View, Text, TextInput, FlatList, TouchableOpacity, ScrollView, Modal, Pressable, StyleSheet as RNStyleSheet, InteractionManager, Platform, Alert, ActivityIndicator } from 'react-native';
+import { View, Text, TextInput, FlatList, TouchableOpacity, ScrollView, Modal, Pressable, StyleSheet as RNStyleSheet, InteractionManager, Platform, ActivityIndicator } from 'react-native';
 import { NavigationHeader } from '@components/Header';
 import { ProductsList } from '@components/Product';
 import { fetchPosPresets, addLineToOrderOdoo, updateOrderLineOdoo, removeOrderLineOdoo, fetchPosOrderById, fetchOrderLinesByIds, fetchPosCategoriesOdoo, fetchProductCategoriesOdoo, fetchCategoriesOdoo, preloadAllProducts, createDraftPosOrderOdoo, fetchPosPaymentMethodsOdoo, createPosOrderOdoo, createPosPaymentOdoo, fetchPOSSessions, fetchPricelistsOdoo, fetchPricelistItemsOdoo, updatePosOrderFields, fetchPresetSchedule, toOdooUtcDatetime, resolveTakeawayPresetId } from '@api/services/generalApi';
@@ -21,6 +21,7 @@ import useKitchenTickets from '@stores/kitchen/ticketsStore';
 import { useTranslation, usePressOnce } from '@hooks';
 import { loadPosConfig, printReceipt, printInvoice } from '@api/services/kotService';
 
+import { appAlert } from '@components/Modal/AppAlert';
 // Helper: build Odoo headers from AsyncStorage (same as generalApi._buildOdooHeaders)
 const _buildOdooHeadersLocal = async () => {
   const { DEFAULT_ODOO_DB, DEFAULT_ODOO_BASE_URL } = require('@api/config/odooConfig');
@@ -910,10 +911,10 @@ const POSProducts = ({ navigation, route }) => {
   // Payment handler — uses existing draft order, adds payment, validates to 'paid'
   const handlePayNow = useCallback(async (cartItems) => {
     if (!cartItems.length) return;
-    if (!selectedPayMethodId) { Alert.alert(t.paymentFailed, t.selectPaymentMethod); return; }
+    if (!selectedPayMethodId) { appAlert(t.paymentFailed, t.selectPaymentMethod); return; }
 
     const existingOrderId = orderIdRef.current;
-    if (!existingOrderId) { Alert.alert(t.paymentFailed, 'No order found. Please add items first.'); return; }
+    if (!existingOrderId) { appAlert(t.paymentFailed, 'No order found. Please add items first.'); return; }
 
     setPaying(true);
     try {
@@ -958,7 +959,7 @@ const POSProducts = ({ navigation, route }) => {
       ];
       if (payErrors.length > 0) {
         console.log('[PAYMENT]', `Pay Now FAILED -> ${payErrors.join(' | ')}`);
-        Alert.alert(t.paymentFailed, payErrors[0]);
+        appAlert(t.paymentFailed, payErrors[0]);
         return;
       }
 
@@ -978,7 +979,7 @@ const POSProducts = ({ navigation, route }) => {
         console.log('[PAYMENT]', `order write FAILED -> ${msg}`);
         // The payment row exists but the order is still draft. Stop before
         // clearing the cart so this cannot present as a completed sale.
-        Alert.alert(t.paymentFailed, msg);
+        appAlert(t.paymentFailed, msg);
         return;
       }
 
@@ -1022,7 +1023,7 @@ const POSProducts = ({ navigation, route }) => {
         }).catch(() => {});
       } catch (_) {}
 
-      Alert.alert(t.paymentSuccessful, t.orderClosedSuccess, [{
+      appAlert(t.paymentSuccessful, t.orderClosedSuccess, [{
         text: t.ok || 'OK',
         onPress: () => {
           // Go back to the beginning so tables refresh properly
@@ -1030,7 +1031,7 @@ const POSProducts = ({ navigation, route }) => {
         },
       }]);
     } catch (e) {
-      Alert.alert(t.paymentFailed, e?.message || 'Failed to process payment');
+      appAlert(t.paymentFailed, e?.message || 'Failed to process payment');
     } finally {
       setPaying(false);
     }

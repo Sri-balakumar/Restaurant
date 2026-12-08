@@ -11,6 +11,7 @@ import { fetchAuditingDetails } from '@api/details/detailApi';
 import { OverlayLoader } from '@components/Loader';
 import { COLORS, FONT_FAMILY } from '@constants/theme';
 
+import { appAlert } from '@components/Modal/AppAlert';
 const AuditDetails = ({ navigation, route }) => {
     const { id: auditId } = route?.params || {};
     const [details, setDetails] = useState({});
@@ -49,7 +50,7 @@ const AuditDetails = ({ navigation, route }) => {
         Linking.canOpenURL(url)
             .then((supported) => {
                 if (!supported) {
-                    Alert.alert('Error', 'Unable to open document');
+                    appAlert('Error', 'Unable to open document');
                 } else {
                     return Linking.openURL(url);
                 }

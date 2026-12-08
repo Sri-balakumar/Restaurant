@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { View, Text, FlatList, TouchableOpacity, ActivityIndicator, Alert, StyleSheet, Platform } from 'react-native';
+import { View, Text, FlatList, TouchableOpacity, ActivityIndicator, StyleSheet, Platform } from 'react-native';
 import { NavigationHeader } from '@components/Header';
 import { SafeAreaView } from '@components/containers';
 import { fetchPosPresets, fetchOrders, fetchPosOrderById, fetchOrderLinesByIds } from '@api/services/generalApi';
@@ -8,6 +8,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import { formatCurrency } from '@utils/formatters/currency';
 import { useTranslation } from '@hooks';
 
+import { appAlert } from '@components/Modal/AppAlert';
 const TakeawayOrdersScreen = ({ navigation, route }) => {
   const { sessionId, userId, userName } = route?.params || {};
   const [loading, setLoading] = useState(true);
@@ -127,7 +128,7 @@ const TakeawayOrdersScreen = ({ navigation, route }) => {
 
       setOrders(withTax);
     } catch (e) {
-      Alert.alert(t.error, t.failedToLoadOrders);
+      appAlert(t.error, t.failedToLoadOrders);
     } finally {
       setLoading(false);
     }
@@ -151,7 +152,7 @@ const TakeawayOrdersScreen = ({ navigation, route }) => {
       }
       navigation.navigate('POSProducts', { ...route?.params, orderId: order.id, orderLines, cartOwner: `order_${order.id}`, order_type: 'TAKEAWAY', orderState: order.state });
     } catch (e) {
-      Alert.alert(t.error, t.failedToOpenOrder);
+      appAlert(t.error, t.failedToOpenOrder);
     }
   };
 

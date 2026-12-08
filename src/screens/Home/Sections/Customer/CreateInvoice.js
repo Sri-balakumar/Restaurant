@@ -1,6 +1,6 @@
 
 import React, { useMemo, useState } from 'react';
-import { View, Text, FlatList, TouchableOpacity, Platform, StatusBar, Image, ActivityIndicator, Alert } from 'react-native';
+import { View, Text, FlatList, TouchableOpacity, Platform, StatusBar, Image, ActivityIndicator } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { NavigationHeader } from '@components/Header';
 import { useProductStore } from '@stores/product';
@@ -8,6 +8,7 @@ import { COLORS } from '@constants/theme';
 import { createInvoiceOdoo, postInvoiceOdoo, linkInvoiceToPosOrderOdoo, fetchFieldSelectionOdoo } from '@api/services/generalApi';
 import { formatCurrency } from '@utils/formatters/currency';
 
+import { appAlert } from '@components/Modal/AppAlert';
 const CreateInvoice = ({ navigation, route }) => {
   const cart = useProductStore((s) => s.getCurrentCart()) || [];
   const [loading, setLoading] = useState(false);
@@ -53,7 +54,7 @@ const CreateInvoice = ({ navigation, route }) => {
   // Save Invoice handler
   const handleSaveInvoice = async () => {
     if (!cart.length) {
-      Alert.alert('No items', 'There are no items to invoice.');
+      appAlert('No items', 'There are no items to invoice.');
       return;
     }
     setLoading(true);
@@ -103,7 +104,7 @@ const CreateInvoice = ({ navigation, route }) => {
       setLoading(false);
       if (result && result.id) {
         // Only create draft, do NOT post
-        Alert.alert('Invoice Saved', `Draft invoice #${result.id} has been created.`, [
+        appAlert('Invoice Saved', `Draft invoice #${result.id} has been created.`, [
           { text: 'OK', onPress: () => navigation.navigate('CreateInvoicePreview', { items, subtotal, tax, service, total, orderId: result.id, invoiceNumber: null }) }
         ]);
         // Optionally link to POS order as draft (skip state change logic)
@@ -114,11 +115,11 @@ const CreateInvoice = ({ navigation, route }) => {
           console.warn('[CREATE INVOICE] Failed to link draft invoice to order:', linkErr);
         }
       } else {
-        Alert.alert('Error', 'Failed to save invoice.');
+        appAlert('Error', 'Failed to save invoice.');
       }
     } catch (err) {
       setLoading(false);
-      Alert.alert('Error', err.message || 'Failed to save invoice.');
+      appAlert('Error', err.message || 'Failed to save invoice.');
     }
   };
 

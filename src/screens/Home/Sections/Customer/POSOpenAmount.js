@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { View, Text, StyleSheet, TextInput, Alert } from 'react-native';
+import { View, Text, StyleSheet, TextInput } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 // Key used to persist opened register info (supports multiple opened registers)
@@ -9,6 +9,7 @@ import { NavigationHeader } from '@components/Header';
 import { Button } from '@components/common/Button';
 import { useTranslation } from '@hooks';
 
+import { appAlert } from '@components/Modal/AppAlert';
 const POSOpenAmount = ({ navigation, route }) => {
   const { t } = useTranslation();
   const [amount, setAmount] = useState('0.00');
@@ -17,7 +18,7 @@ const POSOpenAmount = ({ navigation, route }) => {
   const handleOpen = async () => {
     const parsed = parseFloat(amount);
     if (!parsed || parsed <= 0) {
-      Alert.alert(t.invalidAmount, t.invalidAmountMsg);
+      appAlert(t.invalidAmount, t.invalidAmountMsg);
       return;
     }
 

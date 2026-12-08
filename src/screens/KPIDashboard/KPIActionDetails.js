@@ -18,6 +18,7 @@ import { KPIUpdateList } from '@components/KPI';
 import { formatDateTime } from '@utils/common/date';
 import { TitleWithButton } from '@components/Header';
 
+import { appAlert } from '@components/Modal/AppAlert';
 const KPIActionDetails = ({ navigation, route }) => {
   const { id } = route?.params || {};
   const currentUser = useAuthStore((state) => state.user);
@@ -217,7 +218,7 @@ const KPIActionDetails = ({ navigation, route }) => {
       Linking.canOpenURL(url)
         .then((supported) => {
           if (!supported) {
-            Alert.alert('Error', 'Unable to open document');
+            appAlert('Error', 'Unable to open document');
           } else {
             return Linking.openURL(url);
           }

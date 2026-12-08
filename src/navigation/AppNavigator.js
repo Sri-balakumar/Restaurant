@@ -1,6 +1,6 @@
 // navigation/TabNavigator.js
 import React, { useRef, useEffect, useCallback } from 'react';
-import { View, Text, Alert, TouchableOpacity, Image, StyleSheet, Animated, AppState } from 'react-native';
+import { View, Text, TouchableOpacity, Image, StyleSheet, Animated, AppState } from 'react-native';
 import { CommonActions, useNavigation } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { MaterialIcons } from '@expo/vector-icons';
@@ -16,6 +16,7 @@ import * as deviceApi from '@api/services/deviceApi';
 import { getDeviceName } from '@utils/deviceInfo';
 import { showToastMessage } from '@components/Toast';
 
+import { appAlert } from '@components/Modal/AppAlert';
 const Tab = createBottomTabNavigator();
 const ORANGE = '#F47B20';
 
@@ -144,7 +145,7 @@ const AppNavigator = () => {
   }, [checkDeviceStatus]);
 
   const handleLogout = (navigation) => {
-    Alert.alert(t.logoutConfirmTitle, t.logoutConfirmMessage, [
+    appAlert(t.logoutConfirmTitle, t.logoutConfirmMessage, [
       { text: t.cancel, style: 'cancel' },
       {
         text: t.logout,

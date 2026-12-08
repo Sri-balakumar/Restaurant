@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { View, ScrollView, StyleSheet, Pressable, Alert } from 'react-native';
+import { View, ScrollView, StyleSheet, Pressable } from 'react-native';
 import { NavigationHeader } from '@components/Header';
 import { SafeAreaView, RoundedScrollContainer } from '@components/containers';
 import { TextInput as FormInput } from '@components/common/TextInput';
@@ -19,6 +19,7 @@ import { OverlayLoader } from '@components/Loader';
 import { validateFields } from '@utils/validation';
 
 
+import { appAlert } from '@components/Modal/AppAlert';
 const VehicleTrackingForm = ({ navigation, route }) => {
   console.log('VehicleTrackingForm loaded');
   
@@ -222,7 +223,7 @@ const VehicleTrackingForm = ({ navigation, route }) => {
   };
 
   const handleImagePicker = () => {
-    Alert.alert(
+    appAlert(
       "Select Image",
       "Choose an option",
       [
@@ -509,7 +510,7 @@ const VehicleTrackingForm = ({ navigation, route }) => {
   };
 
   const handleCancelTrip = async () => {
-    Alert.alert(
+    appAlert(
       'Cancel Trip',
       'Are you sure you want to cancel this trip? This action cannot be undone.',
       [
