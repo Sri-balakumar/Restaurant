@@ -8,7 +8,6 @@ import {
   Keyboard,
   TouchableWithoutFeedback,
   ActivityIndicator,
-  Alert,
   TextInput as TextInputNative,
 } from 'react-native';
 import * as Device from 'expo-device';
@@ -21,6 +20,8 @@ import { showToastMessage } from '@components/Toast';
 import { FONT_FAMILY } from '@constants/theme';
 import * as deviceApi from '@api/services/deviceApi';
 import { generateUUIDv4 } from '@utils/uuid';
+import StyledConfirmModal from '@components/Modal/StyledConfirmModal';
+import { MaterialCommunityIcons as Icon } from '@expo/vector-icons';
 
 const getDeviceModel = () =>
   Device.deviceName || Device.modelName || 'Unknown Device';
@@ -49,8 +50,10 @@ const DeviceSetupScreen = () => {
   const [loadingConfigure, setLoadingConfigure] = useState(false);
   const [dbDropdownOpen, setDbDropdownOpen] = useState(false);
   const [errors, setErrors] = useState({});
+  const [moduleMissingOpen, setModuleMissingOpen] = useState(false);
+  const [scanPromptOpen, setScanPromptOpen] = useState(false);
+  const [hidePassword, setHidePassword] = useState(true);
 
-  // Load or generate device UUID + pre-fill saved URL/DB
   useEffect(() => {
     async function init() {
       try {
@@ -66,8 +69,27 @@ const DeviceSetupScreen = () => {
         }
         setDeviceUUID(uuid);
 
+        // Intentionally do NOT pre-fill the Server URL field — it starts empty
+        // every time the user (re)enters Device Setup so they re-enter it fresh.
         const savedUrl = pairs[1][1];
-        if (savedUrl) setServerUrl(savedUrl);
+
+        // Deactivate-on-reentry: if a prior device config exists, end that
+        // session in Odoo (active → deactivated) so the device must re-scan.
+        // Fire-and-forget — never block the setup UI.
+        const prevDbName = pairs[2][1];
+        console.log('[DEVICE] DeviceSetup mount — deactivate check', {
+          uuid,
+          prevServerUrl: savedUrl || null,
+          prevDbName: prevDbName || null,
+        });
+        if (uuid && savedUrl && prevDbName) {
+          deviceApi
+            .deactivateDevice({ baseUrl: savedUrl, databaseName: prevDbName, deviceId: uuid })
+            .then((r) => console.log('[DEVICE] DeviceSetup deactivate done', r))
+            .catch((e) => console.log('[DEVICE] DeviceSetup deactivate failed', e?.message || e));
+        } else {
+          console.log('[DEVICE] DeviceSetup — no prior config, skipping deactivate');
+        }
       } catch (_) {}
     }
     init();
@@ -82,7 +104,6 @@ const DeviceSetupScreen = () => {
     return u.replace(/\/+$/, '');
   };
 
-  // ── Fetch databases ──────────────────────────────────────────────────────
   const handleFetchDatabases = async () => {
     Keyboard.dismiss();
     if (!serverUrl.trim()) return;
@@ -117,7 +138,6 @@ const DeviceSetupScreen = () => {
     }
   };
 
-  // ── Configure Device (authenticate → module check → lookup → activate) ──
   const handleConfigure = async () => {
     Keyboard.dismiss();
     let valid = true;
@@ -154,103 +174,17 @@ const DeviceSetupScreen = () => {
         base, selectedDb, session.uid, password, 'device_login_config'
       );
       if (!moduleInstalled) {
-        Alert.alert(
-          'Device Module Not Installed',
-          'The "device_login_config" module is not installed on this Odoo server.\n\nPlease ask your admin to install it before configuring this device.',
-          [{ text: 'OK' }]
-        );
+        setModuleMissingOpen(true);
         return;
       }
 
-      // Step 3 — Lookup device
-      const lookup = await deviceApi.lookupDevice(base, deviceUUID, selectedDb);
-
-      if (lookup.status === 'not_found') {
-        const prevRegistered = await AsyncStorage.getItem('device_registered');
-        if (prevRegistered === 'true' || prevRegistered === 'skipped') {
-          Alert.alert(
-            'Server IP Changed?',
-            'This device was previously configured but is not found on this server IP.\n\nIf you changed WiFi/network, tap "Update & Continue" to use the new server address.',
-            [
-              { text: 'Cancel', style: 'cancel' },
-              {
-                text: 'Update & Continue',
-                onPress: async () => {
-                  await AsyncStorage.multiSet([
-                    ['device_server_url', base],
-                    ['device_db_name', selectedDb],
-                    ['device_registered', 'skipped'],
-                  ]);
-                  navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
-                },
-              },
-              {
-                text: 'Scan QR',
-                onPress: () => navigation.navigate('DeviceQRScanner', {
-                  deviceUUID,
-                  deviceModel: getDeviceModel(),
-                  serverUrl: base,
-                }),
-              },
-            ]
-          );
-        } else {
-          Alert.alert(
-            'Device Not Registered',
-            'This device is not registered.\n\nDevice Model: ' +
-            getDeviceModel() +
-            '\nDevice ID: ' +
-            deviceUUID +
-            '\n\nAsk your admin to open Device Registry → New Device — a QR code will appear. Then tap Scan QR below.',
-            [
-              { text: 'OK' },
-              {
-                text: 'Scan QR',
-                onPress: () => navigation.navigate('DeviceQRScanner', {
-                  deviceUUID,
-                  deviceModel: getDeviceModel(),
-                  serverUrl: base,
-                }),
-              },
-            ]
-          );
-        }
-        return;
-      }
-
-      if (lookup.status === 'blocked' || lookup.device_status === 'blocked') {
-        Alert.alert(
-          'Device Blocked',
-          'This device has been blocked by the administrator.\nContact your Odoo admin to unblock it.',
-          [{ text: 'OK' }]
-        );
-        return;
-      }
-
-      if (lookup.status === 'error') {
-        showToastMessage(lookup.message || 'Server error during lookup. Check URL and database.');
-        return;
-      }
-
-      // Step 4 — Activate
-      const activate = await deviceApi.activateDevice(base, deviceUUID, selectedDb);
-
-      if (activate.status === 'activated' || activate.status === 'already_active') {
-        await AsyncStorage.multiSet([
-          ['device_server_url', base],
-          ['device_db_name', selectedDb],
-          ['device_registered', 'true'],
-        ]);
-        navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
-        return;
-      }
-
-      if (activate.status === 'blocked') {
-        Alert.alert('Device Blocked', 'This device has been blocked by the administrator.', [{ text: 'OK' }]);
-        return;
-      }
-
-      showToastMessage(activate.message || 'Activation failed. Try again.');
+      // Step 3 — Always show the Scan QR confirmation popup. This pops
+      // every time, including repeat scans of an already-registered
+      // device — the user must hit "Scan QR" before the camera opens.
+      // The scanner's registerFromScan call handles already_registered
+      // and blocked cases, so showing the popup every time is safe.
+      setScanPromptOpen(true);
+      return;
 
     } catch (err) {
       const msg = err.message || '';
@@ -268,7 +202,7 @@ const DeviceSetupScreen = () => {
       if (msg.includes('timeout') || err.code === 'ECONNABORTED') {
         showToastMessage('Connection timed out. Check your network and server URL.');
       } else if (isNetworkError) {
-        showToastMessage('Cannot reach server. Check the URL and ensure Odoo is running.');
+        showToastMessage('Cannot reach server. Check the URL and ensure the server is running.');
       } else {
         showToastMessage(`Error: ${msg}`);
       }
@@ -291,7 +225,6 @@ const DeviceSetupScreen = () => {
           contentContainerStyle={styles.scroll}
           showsVerticalScrollIndicator={false}
         >
-          {/* ── Header ── */}
           <View style={styles.header}>
             <View style={styles.iconCircle}>
               <Text style={styles.iconText}>⚙</Text>
@@ -302,10 +235,8 @@ const DeviceSetupScreen = () => {
             </Text>
           </View>
 
-          {/* ── Form card ── */}
           <View style={styles.card}>
 
-            {/* Step 1 — Server URL */}
             <View style={styles.stepRow}>
               <View style={styles.stepBadge}><Text style={styles.stepNum}>1</Text></View>
               <Text style={styles.stepTitle}>Server URL</Text>
@@ -341,7 +272,6 @@ const DeviceSetupScreen = () => {
 
             <View style={styles.divider} />
 
-            {/* Step 2 — Database */}
             <View style={styles.stepRow}>
               <View style={styles.stepBadge}><Text style={styles.stepNum}>2</Text></View>
               <Text style={styles.stepTitle}>Database</Text>
@@ -394,7 +324,6 @@ const DeviceSetupScreen = () => {
 
             <View style={styles.divider} />
 
-            {/* Step 3 — Credentials */}
             <View style={styles.stepRow}>
               <View style={styles.stepBadge}><Text style={styles.stepNum}>3</Text></View>
               <Text style={styles.stepTitle}>Admin Credentials</Text>
@@ -415,23 +344,35 @@ const DeviceSetupScreen = () => {
             </Field>
 
             <Field error={errors.password}>
-              <TextInputNative
-                value={password}
-                onChangeText={(t) => { setPassword(t); clearError('password'); }}
-                onFocus={() => clearError('password')}
-                placeholder="Password"
-                placeholderTextColor="#bbb"
-                secureTextEntry
-                autoCapitalize="none"
-                autoCorrect={false}
-                returnKeyType="done"
-                style={[styles.nativeInput, errors.password && styles.inputError]}
-              />
+              <View style={styles.urlInputRow}>
+                <TextInputNative
+                  value={password}
+                  onChangeText={(t) => { setPassword(t); clearError('password'); }}
+                  onFocus={() => clearError('password')}
+                  placeholder="Password"
+                  placeholderTextColor="#bbb"
+                  secureTextEntry={hidePassword}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  returnKeyType="done"
+                  style={[styles.nativeInput, styles.urlInput, errors.password && styles.inputError]}
+                />
+                <TouchableOpacity
+                  onPress={() => setHidePassword((v) => !v)}
+                  hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                  style={styles.eyeBtn}
+                >
+                  <Icon
+                    name={hidePassword ? 'eye-off-outline' : 'eye-outline'}
+                    size={22}
+                    color={PURPLE}
+                  />
+                </TouchableOpacity>
+              </View>
             </Field>
 
             <View style={styles.divider} />
 
-            {/* Configure Device button */}
             <TouchableOpacity
               style={[styles.registerBtn, isLoading && styles.btnDisabled]}
               onPress={handleConfigure}
@@ -452,6 +393,42 @@ const DeviceSetupScreen = () => {
 
           </View>
         </ScrollView>
+
+        <StyledConfirmModal
+          isVisible={moduleMissingOpen}
+          title="Device Module Not Installed"
+          message={'The "device_login_config" module is not installed on the server.\n\nPlease ask your admin to install it before configuring this device.'}
+          confirmLabel="OK"
+          onConfirm={() => setModuleMissingOpen(false)}
+        />
+
+        <StyledConfirmModal
+          isVisible={scanPromptOpen}
+          title="Register this device"
+          message={`On the server open Device Registry → New. Scan the QR shown there, or copy its code and tap Enter Code.\n\nDevice Model: ${getDeviceModel()}\nDevice ID: ${deviceUUID}`}
+          confirmLabel="Scan QR"
+          cancelLabel="Cancel"
+          onConfirm={() => {
+            setScanPromptOpen(false);
+            navigation.navigate('DeviceQRScanner', {
+              deviceUUID,
+              deviceModel: getDeviceModel(),
+              serverUrl: normalizeUrl(serverUrl),
+              databaseName: selectedDb,
+            });
+          }}
+          extraLabel="Enter Code"
+          onExtra={() => {
+            setScanPromptOpen(false);
+            navigation.navigate('DeviceCodeEntry', {
+              deviceUUID,
+              deviceModel: getDeviceModel(),
+              serverUrl: normalizeUrl(serverUrl),
+              databaseName: selectedDb,
+            });
+          }}
+          onCancel={() => setScanPromptOpen(false)}
+        />
       </SafeAreaView>
     </TouchableWithoutFeedback>
   );
@@ -513,6 +490,11 @@ const styles = StyleSheet.create({
   urlSpinner: {
     position: 'absolute',
     right: 14,
+  },
+  eyeBtn: {
+    position: 'absolute',
+    right: 12,
+    padding: 4,
   },
   stepRow: {
     flexDirection: 'row',
@@ -658,17 +640,6 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     lineHeight: 18,
     marginTop: 4,
-  },
-  skipBtn: {
-    marginTop: 18,
-    paddingVertical: 10,
-    alignItems: 'center',
-  },
-  skipBtnText: {
-    fontSize: 13,
-    color: PURPLE,
-    fontFamily: FONT_FAMILY.urbanistBold,
-    textDecorationLine: 'underline',
   },
 });
 

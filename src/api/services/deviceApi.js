@@ -1,11 +1,19 @@
 // src/api/services/deviceApi.js
 // Wraps all Odoo device_login_config endpoints.
 // All endpoints are JSON-RPC, auth='none', no CSRF required.
+//
+// NOTE: Uses bare `axios` (not the configured app axios instance) on purpose:
+//   - The auth interceptor would attach a session cookie that's irrelevant
+//     to these endpoints.
+//   - The network-error interceptor would pop the offline modal during normal
+//     "device not registered yet" paths.
+// Keeping these endpoints isolated is intentional.
 
 import axios from 'axios';
 
 const JSONRPC_HEADERS = { 'Content-Type': 'application/json' };
 const TIMEOUT_MS = 10000; // 10 second timeout for all device API calls
+const DEFAULT_DEVICE_NAME = 'NEXGENN Restaurant';
 
 function normalizeUrl(baseUrl = '') {
   let url = baseUrl.trim();
@@ -15,6 +23,22 @@ function normalizeUrl(baseUrl = '') {
   }
   // Remove trailing slash(es)
   return url.replace(/\/+$/, '');
+}
+
+/**
+ * Android ID: fixed per phone/tablet + app signing key. It survives "Clear data"
+ * and reinstall (changes only on factory reset), unlike our random device_uuid,
+ * so the server can tell the same tablet registered again. '' if unavailable.
+ */
+export async function getHardwareId() {
+  try {
+    // Loaded lazily: a build without the native module must not crash.
+    const Application = require('expo-application');
+    const id = Application.getAndroidId ? Application.getAndroidId() : Application.androidId;
+    return typeof id === 'string' ? id : '';
+  } catch (_) {
+    return '';
+  }
 }
 
 function jsonrpcBody(params) {
@@ -32,7 +56,7 @@ export async function fetchDatabases(baseUrl) {
   const opts = { headers: JSONRPC_HEADERS, timeout: TIMEOUT_MS };
   let lastError = null;
 
-  // 1️⃣ Try custom module endpoint first
+  // 1. Try custom module endpoint first
   try {
     const res = await axios.post(`${base}/device/databases`, jsonrpcBody({}), opts);
     const dbs = res.data?.result?.databases;
@@ -42,10 +66,9 @@ export async function fetchDatabases(baseUrl) {
     lastError = err;
   }
 
-  // 2️⃣ Try Odoo's built-in /web/database/list (all Odoo versions)
+  // 2. Try Odoo's built-in /web/database/list (all Odoo versions)
   try {
     const res = await axios.post(`${base}/web/database/list`, jsonrpcBody({}), opts);
-    // Check for JSON-RPC error in response (e.g. list_db=False config)
     if (res.data?.error) throw new Error(res.data.error.data?.message || 'list disabled');
     const result = res.data?.result;
     if (Array.isArray(result) && result.length > 0) return result;
@@ -55,7 +78,7 @@ export async function fetchDatabases(baseUrl) {
     lastError = err;
   }
 
-  // 3️⃣ Try /web/database/list as a plain GET (some proxy setups)
+  // 3. Try /web/database/list as a plain GET (some proxy setups)
   try {
     const res = await axios.get(`${base}/web/database/list`, { timeout: TIMEOUT_MS });
     if (Array.isArray(res.data)) return res.data;
@@ -65,7 +88,6 @@ export async function fetchDatabases(baseUrl) {
     lastError = err;
   }
 
-  // All attempts failed — throw so caller can show the actual reason
   if (lastError) throw lastError;
   return [];
 }
@@ -75,18 +97,18 @@ export async function fetchDatabases(baseUrl) {
  * - Already registered → { registered: true }
  * - New device, auto-registered → { registered: false, just_registered: true }
  * - Error → { registered: false, error: "..." }
- * @param {{ baseUrl: string, databaseName: string, deviceId: string, deviceName: string }}
- * @returns {Promise<object>}
  */
 export async function initDevice({ baseUrl, databaseName, deviceId, deviceName }) {
   const url = `${normalizeUrl(baseUrl)}/device/init`;
+  const hardwareId = await getHardwareId();
   const res = await axios.post(
     url,
     jsonrpcBody({
       base_url: normalizeUrl(baseUrl),
       database_name: databaseName,
       device_id: deviceId,
-      device_name: deviceName || 'NexGen Restaurant App',
+      device_name: deviceName || DEFAULT_DEVICE_NAME,
+      hardware_id: hardwareId || null,
     }),
     { headers: JSONRPC_HEADERS, timeout: TIMEOUT_MS }
   );
@@ -94,9 +116,30 @@ export async function initDevice({ baseUrl, databaseName, deviceId, deviceName }
 }
 
 /**
+ * End a device's session — flips an 'active' record to 'deactivated' in Odoo.
+ * Called when the app re-enters Device Setup so the device must re-scan its QR.
+ * Never throws (returns { success: false } on any failure).
+ */
+export async function deactivateDevice({ baseUrl, databaseName, deviceId }) {
+  const url = `${normalizeUrl(baseUrl)}/device/deactivate`;
+  console.log('[DEVICE] deactivateDevice -> calling', { url, databaseName, deviceId });
+  try {
+    const res = await axios.post(
+      url,
+      jsonrpcBody({ device_id: deviceId, database_name: databaseName }),
+      { headers: JSONRPC_HEADERS, timeout: TIMEOUT_MS }
+    );
+    const result = res.data?.result || { success: false };
+    console.log('[DEVICE] deactivateDevice <- response', result);
+    return result;
+  } catch (err) {
+    console.log('[DEVICE] deactivateDevice <- error', err?.message || err);
+    return { success: false };
+  }
+}
+
+/**
  * Check if a device is already registered.
- * @param {{ baseUrl: string, deviceId: string, databaseName: string }}
- * @returns {Promise<{ registered: boolean }>}
  */
 export async function checkDevice({ baseUrl, deviceId, databaseName }) {
   const url = `${normalizeUrl(baseUrl)}/device/check`;
@@ -110,8 +153,6 @@ export async function checkDevice({ baseUrl, deviceId, databaseName }) {
 
 /**
  * Register an app device explicitly (alternative to initDevice).
- * @param {{ baseUrl: string, databaseName: string, deviceId: string, deviceName: string }}
- * @returns {Promise<{ success: boolean, error?: string }>}
  */
 export async function registerDevice({ baseUrl, databaseName, deviceId, deviceName }) {
   const url = `${normalizeUrl(baseUrl)}/device/register/app`;
@@ -121,7 +162,7 @@ export async function registerDevice({ baseUrl, databaseName, deviceId, deviceNa
       base_url: normalizeUrl(baseUrl),
       database_name: databaseName,
       device_id: deviceId,
-      device_name: deviceName || 'NexGen Restaurant App',
+      device_name: deviceName || DEFAULT_DEVICE_NAME,
     }),
     { headers: JSONRPC_HEADERS }
   );
@@ -131,19 +172,21 @@ export async function registerDevice({ baseUrl, databaseName, deviceId, deviceNa
 /**
  * Register device via QR scan — creates/updates device.registry record.
  * Called after app scans the QR shown in Odoo New Device form.
- * @param {{ baseUrl: string, databaseName: string, deviceId: string, deviceName: string }}
- * @returns {Promise<{ status: 'registered'|'already_registered'|'blocked'|'error' }>}
  */
-export async function registerFromScan({ baseUrl, databaseName, deviceId, deviceName, recordId }) {
+export async function registerFromScan({ baseUrl, databaseName, deviceId, deviceName, recordId, code, hardwareId }) {
   const base = normalizeUrl(baseUrl);
   const res = await axios.post(
     `${base}/device/register-from-scan`,
     jsonrpcBody({
       device_id: deviceId,
-      device_name: deviceName || 'NexGen Restaurant App',
+      device_name: deviceName || DEFAULT_DEVICE_NAME,
       database_name: databaseName,
       base_url: base,
       record_id: recordId || null,
+      // One-time registration code (pasted, or "c" from the QR). Older
+      // servers ignore it and use record_id.
+      code: code || null,
+      hardware_id: hardwareId || null,
     }),
     { headers: JSONRPC_HEADERS, timeout: TIMEOUT_MS }
   );
@@ -152,11 +195,6 @@ export async function registerFromScan({ baseUrl, databaseName, deviceId, device
 
 /**
  * Authenticate with Odoo and return session info.
- * @param {string} baseUrl
- * @param {string} db
- * @param {string} login
- * @param {string} password
- * @returns {Promise<{ uid: number|false, session_id?: string }>}
  */
 export async function authenticate(baseUrl, db, login, password) {
   const base = normalizeUrl(baseUrl);
@@ -171,12 +209,6 @@ export async function authenticate(baseUrl, db, login, password) {
 /**
  * Check if a module is installed in the given Odoo database.
  * Requires an authenticated session (call authenticate first).
- * @param {string} baseUrl
- * @param {string} db
- * @param {number} uid
- * @param {string} password
- * @param {string} moduleName
- * @returns {Promise<boolean>}
  */
 export async function isModuleInstalled(baseUrl, db, uid, password, moduleName) {
   const base = normalizeUrl(baseUrl);
@@ -208,9 +240,6 @@ export async function isModuleInstalled(baseUrl, db, uid, password, moduleName) 
  * Admin must have created a device.registry record with mac_address = deviceUUID.
  *
  * Response: { status: 'found'|'not_found'|'error', device_name?, device_status? }
- * @param {string} baseUrl
- * @param {string} deviceUUID  — the app's persistent UUID (sent as mac_address)
- * @param {string} databaseName
  */
 export async function lookupDevice(baseUrl, deviceUUID, databaseName) {
   const base = normalizeUrl(baseUrl);
@@ -227,9 +256,6 @@ export async function lookupDevice(baseUrl, deviceUUID, databaseName) {
  * Call only after lookupDevice returns status='found'.
  *
  * Response: { status: 'activated'|'already_active'|'blocked'|'not_found'|'error' }
- * @param {string} baseUrl
- * @param {string} deviceUUID
- * @param {string} databaseName
  */
 export async function activateDevice(baseUrl, deviceUUID, databaseName) {
   const base = normalizeUrl(baseUrl);

@@ -1,7 +1,7 @@
 // src/screens/DeviceSetup/DeviceQRScannerScreen.js
-// App camera scans the QR shown on the Odoo New Device form.
-// QR contains: {"a":"ng_reg","d":"dbname"}  — NO server URL in QR.
-// Server URL comes from params (already entered in setup screen) — avoids localhost problem.
+// App camera scans the QR shown on the server's New Device form.
+// QR payload: {"a":"ng_reg","d":"dbname","rid":<record_id>,"c":"NG-XXXX-XXXX"}
+// Server URL comes from route params (already entered in setup screen) — avoids localhost problem.
 // On success → saves config and navigates to Login.
 
 import React, { useState, useEffect } from 'react';
@@ -10,26 +10,29 @@ import {
   StyleSheet,
   TouchableOpacity,
   ActivityIndicator,
-  Alert,
 } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import Text from '@components/Text';
 import { FONT_FAMILY } from '@constants/theme';
-import * as deviceApi from '@api/services/deviceApi';
+import { parseRegistrationText, submitRegistration } from './deviceRegistration';
+import StyledConfirmModal from '@components/Modal/StyledConfirmModal';
 
 const PURPLE = '#2E294E';
 
 const DeviceQRScannerScreen = () => {
   const navigation = useNavigation();
   const route = useRoute();
-  const { deviceUUID, deviceModel, serverUrl } = route.params || {};
+  const { deviceUUID, deviceModel, serverUrl, databaseName } = route.params || {};
 
   const [permission, requestPermission] = useCameraPermissions();
   const [scanned, setScanned] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [statusMsg, setStatusMsg] = useState('Point camera at the QR code on the Odoo screen');
+  const [statusMsg, setStatusMsg] = useState('Point camera at the QR code on the admin screen');
+  const [wrongDbInfo, setWrongDbInfo] = useState(null);
+  // Generic slide-up dialog (logout popup style) — replaces native Alert.alert.
+  // { title, message, confirmLabel, cancelLabel, onConfirm, onCancel }
+  const [dialog, setDialog] = useState(null);
 
   useEffect(() => {
     requestPermission();
@@ -38,7 +41,7 @@ const DeviceQRScannerScreen = () => {
   const resetScanner = () => {
     setScanned(false);
     setLoading(false);
-    setStatusMsg('Point camera at the QR code on the Odoo screen');
+    setStatusMsg('Point camera at the QR code on the admin screen');
   };
 
   const handleBarCodeScanned = async ({ data }) => {
@@ -48,62 +51,49 @@ const DeviceQRScannerScreen = () => {
     setStatusMsg('QR detected — registering device…');
 
     try {
-      let parsed;
-      try {
-        parsed = JSON.parse(data);
-      } catch (_) {
-        Alert.alert('Invalid QR', 'This QR code is not a valid device registration code.', [
-          { text: 'Try Again', onPress: resetScanner },
-          { text: 'Cancel', onPress: () => navigation.goBack() },
-        ]);
+      const parsed = parseRegistrationText(data);
+      if (!parsed || !parsed.db) {
+        setDialog({
+          title: 'Invalid QR',
+          message: 'This QR code is not a device registration code.',
+          confirmLabel: 'Try Again', cancelLabel: 'Cancel',
+          onConfirm: resetScanner, onCancel: () => navigation.goBack(),
+        });
         return;
       }
 
-      if (parsed.a !== 'ng_reg' || !parsed.d) {
-        Alert.alert('Invalid QR', 'This QR code is not a NexGen device registration code.', [
-          { text: 'Try Again', onPress: resetScanner },
-          { text: 'Cancel', onPress: () => navigation.goBack() },
-        ]);
+      if (databaseName && parsed.db !== databaseName) {
+        setWrongDbInfo({ qrDb: parsed.db, expectedDb: databaseName });
         return;
       }
 
       // URL comes from setup screen params — NOT from QR (avoids localhost problem).
-      // record_id (rid) from QR ensures we update the EXISTING record, not create a new one.
-      const result = await deviceApi.registerFromScan({
-        baseUrl: serverUrl,
-        databaseName: parsed.d,
-        deviceId: deviceUUID,
-        deviceName: deviceModel || 'NexGen Restaurant App',
-        recordId: parsed.rid || null,
+      // New QRs carry a one-time code ("c"); older ones only the record id.
+      const res = await submitRegistration({
+        serverUrl, databaseName: parsed.db, deviceUUID, deviceModel,
+        code: parsed.code, rid: parsed.rid,
       });
 
-      if (result.status === 'registered' || result.status === 'already_registered') {
-        await AsyncStorage.multiSet([
-          ['device_server_url', serverUrl.replace(/\/+$/, '')],
-          ['device_db_name', parsed.d],
-          ['device_registered', 'true'],
-        ]);
+      if (res.ok) {
         setStatusMsg('Device registered! Redirecting…');
         navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
-      } else if (result.status === 'blocked') {
-        Alert.alert('Device Blocked', 'This device has been blocked by the administrator.', [
-          { text: 'OK', onPress: () => navigation.goBack() },
-        ]);
       } else {
-        Alert.alert('Registration Failed', result.message || 'Could not register device. Try again.', [
-          { text: 'Try Again', onPress: resetScanner },
-          { text: 'Cancel', onPress: () => navigation.goBack() },
-        ]);
+        setDialog({
+          title: res.title,
+          message: res.message,
+          confirmLabel: res.retry ? 'Try Again' : 'OK',
+          cancelLabel: res.retry ? 'Cancel' : undefined,
+          onConfirm: res.retry ? resetScanner : () => navigation.goBack(),
+          onCancel: () => navigation.goBack(),
+        });
       }
     } catch (err) {
-      Alert.alert(
-        'Cannot Reach Server',
-        `Check that the device and server are on the same network.\n\nServer URL: ${serverUrl}\n\nMake sure the URL uses the network IP (not localhost).`,
-        [
-          { text: 'Try Again', onPress: resetScanner },
-          { text: 'Cancel', onPress: () => navigation.goBack() },
-        ]
-      );
+      setDialog({
+        title: 'Cannot Reach Server',
+        message: `Check that the device and server are on the same network.\n\nServer URL: ${serverUrl}\n\nMake sure the URL uses the network IP (not localhost).`,
+        confirmLabel: 'Try Again', cancelLabel: 'Cancel',
+        onConfirm: resetScanner, onCancel: () => navigation.goBack(),
+      });
     } finally {
       setLoading(false);
     }
@@ -139,7 +129,6 @@ const DeviceQRScannerScreen = () => {
       />
 
       <View style={styles.overlay}>
-        {/* Top bar */}
         <View style={styles.topBar}>
           <TouchableOpacity onPress={() => navigation.goBack()} style={styles.cancelBtn}>
             <Text style={styles.cancelText}>✕  Cancel</Text>
@@ -148,7 +137,6 @@ const DeviceQRScannerScreen = () => {
           <View style={{ width: 80 }} />
         </View>
 
-        {/* Scanner frame */}
         <View style={styles.frameWrapper}>
           <View style={styles.frame}>
             <View style={[styles.corner, styles.topLeft]} />
@@ -158,17 +146,40 @@ const DeviceQRScannerScreen = () => {
           </View>
         </View>
 
-        {/* Status */}
         <View style={styles.bottomBar}>
           {loading ? (
             <ActivityIndicator size="small" color="#fff" style={{ marginBottom: 8 }} />
           ) : null}
           <Text style={styles.statusText}>{statusMsg}</Text>
           <Text style={styles.subStatusText}>
-            Open Odoo → Device Registry → New Device — scan the QR shown there
+            Open the admin panel → Device Registry → New Device — scan the QR shown there
           </Text>
         </View>
       </View>
+
+      <StyledConfirmModal
+        isVisible={!!wrongDbInfo}
+        title="Wrong Database"
+        message={
+          wrongDbInfo
+            ? `This QR was generated for database "${wrongDbInfo.qrDb}", but you selected "${wrongDbInfo.expectedDb}" on the setup screen.\n\nAsk your admin to generate a new QR from database "${wrongDbInfo.expectedDb}", or go back and pick "${wrongDbInfo.qrDb}" instead.`
+            : ''
+        }
+        confirmLabel="Try Again"
+        cancelLabel="Go Back"
+        onConfirm={() => { setWrongDbInfo(null); resetScanner(); }}
+        onCancel={() => { setWrongDbInfo(null); navigation.goBack(); }}
+      />
+
+      <StyledConfirmModal
+        isVisible={!!dialog}
+        title={dialog?.title}
+        message={dialog?.message}
+        confirmLabel={dialog?.confirmLabel || 'OK'}
+        cancelLabel={dialog?.cancelLabel}
+        onConfirm={() => { const d = dialog; setDialog(null); d?.onConfirm?.(); }}
+        onCancel={() => { const d = dialog; setDialog(null); d?.onCancel?.(); }}
+      />
     </View>
   );
 };

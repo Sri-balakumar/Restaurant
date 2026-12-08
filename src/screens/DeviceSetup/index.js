@@ -1,2 +1,3 @@
 import DeviceSetupScreen from './DeviceSetupScreen';
-export { DeviceSetupScreen };
+import DeviceCodeEntryScreen from './DeviceCodeEntryScreen';
+export { DeviceSetupScreen, DeviceCodeEntryScreen };
