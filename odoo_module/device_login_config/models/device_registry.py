@@ -1,10 +1,26 @@
 import re
 import json
 import base64
+import secrets
+from datetime import timedelta
 from io import BytesIO
 
 from odoo import models, fields, api
-from odoo.exceptions import ValidationError
+from odoo.exceptions import UserError, ValidationError
+
+# Registration code: 8 chars, no look-alike characters (0/O, 1/I).
+CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+CODE_VALID_MINUTES = 10
+
+
+def normalize_code(raw):
+    """'ng k7qf-29xm' -> 'NG-K7QF-29XM'. Returns '' when it cannot be a code."""
+    s = re.sub(r'[^A-Za-z0-9]', '', raw or '').upper()
+    if s.startswith('NG'):
+        s = s[2:]
+    if len(s) != 8:
+        return ''
+    return 'NG-%s-%s' % (s[:4], s[4:])
 
 
 class DeviceRegistry(models.Model):
@@ -30,6 +46,7 @@ class DeviceRegistry(models.Model):
         selection=[
             ('pre_registered', 'Pre-Registered'),
             ('active', 'Active'),
+            ('deactivated', 'Deactivated'),
             ('blocked', 'Blocked'),
         ],
         string='Status',
@@ -58,14 +75,144 @@ class DeviceRegistry(models.Model):
         string='Last Login',
         readonly=True,
     )
+    last_deactivated = fields.Datetime(
+        string='Last Deactivated',
+        readonly=True,
+        help='Set automatically when the device leaves its session '
+             '(when the app re-enters Device Config).',
+    )
+    last_blocked = fields.Datetime(
+        string='Last Blocked',
+        readonly=True,
+        help='Set automatically when this record is set to Blocked.',
+    )
+    awaiting_rescan = fields.Boolean(
+        string='Awaiting Re-scan',
+        default=False,
+        copy=False,
+        help='Set when a device is unblocked — its old QR is now invalid and the '
+             'admin must tap New so the device can scan a fresh QR.',
+    )
+    serial_no = fields.Char(
+        string='Serial No',
+        readonly=True,
+        copy=False,
+        index=True,
+        store=True,
+        compute='_compute_serial_no',
+        help='Unique serial per record/login (DEV-#####). '
+             'Shown in the app block popup so an admin can locate this record.',
+    )
+
+    @api.depends('create_date')
+    def _compute_serial_no(self):
+        for rec in self:
+            if rec.serial_no:
+                continue
+            rec.serial_no = ('DEV-%05d' % rec.id) if isinstance(rec.id, int) else False
+
+    @api.depends('device_name', 'serial_no')
+    def _compute_display_name(self):
+        # "Galaxy Tab A (DEV-00050)": many records share a device name, so the
+        # serial tells Replaced By / Previous Record links apart.
+        for rec in self:
+            name = rec.device_name or ''
+            rec.display_name = '%s (%s)' % (name, rec.serial_no) if rec.serial_no else name
 
     # ---------- QR code — includes record ID so scan updates THIS record ----------
     registration_qr_image = fields.Binary(
         string='Registration QR Code',
         compute='_compute_registration_qr_image',
+        store=True,
         help='App scans this to fill Device ID and Name into this record.',
     )
 
+    # ---------- Same physical device across "Clear data" / reinstall ----------
+    hardware_id = fields.Char(
+        string='Hardware ID',
+        readonly=True,
+        copy=False,
+        index=True,
+        help='Android ID of the phone/tablet. Stays the same after Clear data or '
+             'reinstalling the app (changes only on factory reset), so a re-scan of the '
+             'same device replaces its old record.',
+    )
+    replaced_by_id = fields.Many2one(
+        'device.registry', string='Replaced By', readonly=True, copy=False,
+        help='The same device registered again (after Clear data / reinstall).',
+    )
+    previous_id = fields.Many2one(
+        'device.registry', string='Previous Record', readonly=True, copy=False,
+        help='Earlier record of this device, closed when this one was registered.',
+    )
+
+    def _replace_same_hardware(self):
+        """After a successful registration: close this device's other Active
+        records (same hardware_id, any Device ID) and link them both ways."""
+        for rec in self:
+            if not rec.hardware_id:
+                continue
+            old = self.search([
+                ('hardware_id', '=', rec.hardware_id),
+                ('database_name', '=', rec.database_name),
+                ('status', '=', 'active'),
+                ('id', '!=', rec.id),
+            ])
+            if old:
+                old.write({
+                    'status': 'deactivated',
+                    'last_deactivated': fields.Datetime.now(),
+                    'replaced_by_id': rec.id,
+                })
+                rec.previous_id = old[0].id  # _order create_date desc → newest
+
+    # ---------- Registration code — paste alternative to the QR ----------
+    registration_code = fields.Char(
+        string='Registration Code',
+        readonly=True,
+        copy=False,
+        index=True,
+        help='One-time code. Paste it in apps that have "Enter Code". '
+             'Cleared once a device registers with this record.',
+    )
+    code_expires_at = fields.Datetime(
+        string='Code Valid Until',
+        readonly=True,
+        copy=False,
+    )
+
+    def _new_code_vals(self):
+        while True:
+            raw = ''.join(secrets.choice(CODE_ALPHABET) for _ in range(8))
+            code = 'NG-%s-%s' % (raw[:4], raw[4:])
+            if not self.sudo().search_count([('registration_code', '=', code)]):
+                break
+        return {
+            'registration_code': code,
+            'code_expires_at': fields.Datetime.now() + timedelta(minutes=CODE_VALID_MINUTES),
+        }
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        for vals in vals_list:
+            if vals.get('status', 'pre_registered') == 'pre_registered'                     and not vals.get('registration_code'):
+                vals.update(self._new_code_vals())
+        return super().create(vals_list)
+
+    def action_new_code(self):
+        """Form button — fresh code (and QR) for a Pre-Registered record."""
+        for rec in self:
+            if rec.status != 'pre_registered':
+                raise UserError('A new code can only be made while the record is Pre-Registered.')
+            rec.write(rec._new_code_vals())
+
+    def _init_missing_codes(self):
+        """Module upgrade: give old Pre-Registered records a code (redraws QR)."""
+        for rec in self.search([('status', '=', 'pre_registered'),
+                                ('registration_code', '=', False)]):
+            rec.write(rec._new_code_vals())
+
+    @api.depends('create_date', 'registration_code')
     def _compute_registration_qr_image(self):
         try:
             import qrcode
@@ -75,7 +222,11 @@ class DeviceRegistry(models.Model):
                     rec.registration_qr_image = False
                     continue
                 # QR contains record ID so the scan updates THIS specific record
-                qr_data = json.dumps({'a': 'ng_reg', 'd': db, 'rid': rec.id})
+                # 'rid' stays for old QR-only apps; 'c' is the code for new apps.
+                payload = {'a': 'ng_reg', 'd': db, 'rid': rec.id}
+                if rec.registration_code:
+                    payload['c'] = rec.registration_code
+                qr_data = json.dumps(payload)
                 qr = qrcode.QRCode(box_size=7, border=3)
                 qr.add_data(qr_data)
                 qr.make(fit=True)
@@ -87,11 +238,10 @@ class DeviceRegistry(models.Model):
             for rec in self:
                 rec.registration_qr_image = False
 
-    _sql_constraints = [
-        ('mac_address_uniq',
-         'UNIQUE(mac_address)',
-         'This Device ID is already registered.'),
-    ]
+    # NOTE: Device ID (mac_address) is intentionally NOT unique. Each session is
+    # a fresh record (admin taps New → device scans the new QR), so one physical
+    # device accumulates a history of records — one per session — each keeping its
+    # own Last Deactivated time. The old UNIQUE(mac_address) constraint was removed.
 
     @api.constrains('mac_address')
     def _check_device_id(self):
@@ -112,3 +262,36 @@ class DeviceRegistry(models.Model):
                     'Device ID must be a UUID, a MAC address '
                     '(XX:XX:XX:XX:XX:XX), or a plain alphanumeric ID (4–64 chars).'
                 )
+
+    def write(self, vals):
+        # Stamp the block time whenever a record is set to Blocked.
+        if vals.get('status') == 'blocked':
+            vals.setdefault('last_blocked', fields.Datetime.now())
+        # Code is one-time: it dies once the record leaves Pre-Registered.
+        if vals.get('status') and vals['status'] != 'pre_registered':
+            vals.setdefault('registration_code', False)
+        return super().write(vals)
+
+    def action_block(self):
+        """Header button — block the device (live/active records)."""
+        self.write({'status': 'blocked'})
+
+    def action_unblock(self):
+        """
+        Header button — unblock the device *device-wide*. The OLD QR(s) are
+        invalidated: every blocked record for this device id (including this one)
+        becomes Deactivated, so scanning any old QR is rejected as 'used'. This
+        record is flagged `awaiting_rescan` to show the "tap New and scan" banner.
+        The admin must tap New to issue a fresh QR.
+        """
+        for rec in self:
+            if rec.device_id:
+                others = self.search([
+                    ('device_id', '=', rec.device_id),
+                    ('database_name', '=', rec.database_name),
+                    ('status', '=', 'blocked'),
+                    ('id', '!=', rec.id),
+                ])
+                if others:
+                    others.write({'status': 'deactivated'})
+            rec.write({'status': 'deactivated', 'awaiting_rescan': True})

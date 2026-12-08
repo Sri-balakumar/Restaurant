@@ -1,5 +1,8 @@
 import json
 import logging
+import re
+import time
+from datetime import datetime
 
 import odoo.api
 from odoo import http, SUPERUSER_ID
@@ -7,6 +10,29 @@ from odoo.modules.registry import Registry
 from odoo.http import request, Response
 
 _logger = logging.getLogger(__name__)
+
+# UUID v4 the app generates for each device.
+_DEVICE_UUID_RE = re.compile(
+    r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+    re.IGNORECASE,
+)
+
+
+# Failed code tries per device id: {device_id: [timestamps]} (per worker, simple guard).
+_CODE_FAILS = {}
+_CODE_FAIL_LIMIT = 5
+_CODE_FAIL_WINDOW = 600  # seconds
+
+
+def _code_fail_count(device_id):
+    now = time.time()
+    tries = [t for t in _CODE_FAILS.get(device_id, []) if now - t < _CODE_FAIL_WINDOW]
+    _CODE_FAILS[device_id] = tries
+    return len(tries)
+
+
+def _code_fail_add(device_id):
+    _CODE_FAILS.setdefault(device_id, []).append(time.time())
 
 
 class DeviceRegistryController(http.Controller):
@@ -145,7 +171,7 @@ class DeviceRegistryController(http.Controller):
             return {'status': 'error', 'message': 'Server error during activation.'}
 
     @http.route('/device/register-from-scan', type='json', auth='none', methods=['POST'], csrf=False)
-    def register_from_scan(self, device_id=None, device_name=None, database_name=None, base_url=None, record_id=None, **kwargs):
+    def register_from_scan(self, device_id=None, device_name=None, database_name=None, base_url=None, record_id=None, code=None, hardware_id=None, **kwargs):
         """
         QR scan registration — app scans QR shown on Odoo Device Registry form.
 
@@ -178,11 +204,78 @@ class DeviceRegistryController(http.Controller):
                     'status': 'active',
                     'database_name': db,
                     'last_login': odoo_fields.Datetime.now(),
+                    'awaiting_rescan': False,
                 }
                 if burl:
                     scan_vals['base_url'] = burl
+                hw = (hardware_id or '').strip()[:64]
+                if hw:
+                    scan_vals['hardware_id'] = hw
 
-                # ── 1. Update the specific record the QR belongs to ──
+                def _clear_awaiting(dev_id):
+                    # After a successful (re)registration, clear the "tap New and
+                    # scan" banner on this device's older unblocked records.
+                    if dev_id:
+                        env['device.registry'].search([
+                            ('device_id', '=', dev_id),
+                            ('database_name', '=', db),
+                            ('awaiting_rescan', '=', True),
+                        ]).write({'awaiting_rescan': False})
+
+                # ── 0. Device-wide block. If this Device ID is blocked on ANY
+                # record, refuse to (re)register it — even onto a fresh
+                # Pre-Registered QR — so a blocked device cannot reconnect. ──
+                # Same physical device after "Clear data": its new Device ID is
+                # unknown, but the hardware id is not.
+                who = [('device_id', '=', identifier)]
+                if hw:
+                    who = ['|', ('device_id', '=', identifier), ('hardware_id', '=', hw)]
+                blocked = env['device.registry'].search(who + [
+                    ('database_name', '=', db),
+                    ('status', '=', 'blocked'),
+                ], limit=1)
+                if blocked:
+                    return {
+                        'status': 'blocked',
+                        'message': 'This device has been blocked.',
+                        'serial_no': blocked.serial_no or '',
+                        'last_blocked': str(blocked.last_blocked or ''),
+                    }
+
+                # ── 1a. Registration code (new apps: pasted, or 'c' from the QR). ──
+                # One-time and valid for 10 minutes. Old QR-only apps never send
+                # it and keep using the record_id path below, unchanged.
+                if code:
+                    from ..models.device_registry import normalize_code
+                    if _code_fail_count(identifier) >= _CODE_FAIL_LIMIT:
+                        return {'status': 'too_many_attempts',
+                                'message': 'Too many wrong codes. Wait 10 minutes and try again.'}
+                    norm = normalize_code(code)
+                    rec = env['device.registry'].search(
+                        [('registration_code', '=', norm)], limit=1) if norm else None
+                    if not rec:
+                        # A used code is cleared, so "not found" covers used codes too.
+                        _code_fail_add(identifier)
+                        return {'status': 'invalid',
+                                'message': 'Wrong or already used code. Check it, or ask your admin for a new one.'}
+                    if rec.status != 'pre_registered':
+                        return {'status': 'used',
+                                'message': 'This code has already been used. Ask your admin for a new one.'}
+                    if rec.code_expires_at and rec.code_expires_at < odoo_fields.Datetime.now():
+                        return {'status': 'expired',
+                                'message': 'This code has expired. Ask your admin to tap New code.'}
+                    rec.write(dict(scan_vals, registration_code=False))
+                    rec._replace_same_hardware()
+                    _clear_awaiting(identifier)
+                    cr.commit()
+                    _CODE_FAILS.pop(identifier, None)
+                    _logger.info('Code registration: record %s → %s (%s) on db %s', rec.id, identifier, name, db)
+                    return {'status': 'registered', 'message': 'Device registered successfully.'}
+
+                # ── 1. The QR carries the record id it belongs to (the form QR). ──
+                # Single-use rule: ONLY a Pre-Registered record can be claimed.
+                # Once a record is used (active/deactivated), its QR is dead and the
+                # scan is rejected — the admin must tap New for a fresh QR.
                 if record_id:
                     try:
                         rid = int(record_id)
@@ -194,41 +287,146 @@ class DeviceRegistryController(http.Controller):
                         return {'status': 'error', 'message': 'Record not found. It may have been deleted.'}
                     if rec.status == 'blocked':
                         return {'status': 'blocked', 'message': 'This device has been blocked.'}
+                    if rec.status != 'pre_registered':
+                        return {
+                            'status': 'used',
+                            'message': 'This QR code has already been used. In Odoo, tap New to generate a fresh QR, then scan it.',
+                        }
 
                     rec.write(scan_vals)
+                    rec._replace_same_hardware()
+                    _clear_awaiting(identifier)
                     cr.commit()
-                    _logger.info('QR scan: filled record %s → %s (%s) on db %s', rid, identifier, name, db)
+                    _logger.info('QR scan: claimed pre-registered record %s → %s (%s) on db %s', rid, identifier, name, db)
                     return {'status': 'registered', 'message': 'Device registered successfully.'}
 
-                # ── 2. Device already registered with this ID — update it ──
-                existing = env['device.registry'].search(
-                    [('mac_address', '=', identifier)], limit=1
-                )
-                if existing:
-                    if existing.status == 'blocked':
-                        return {'status': 'blocked', 'message': 'This device has been blocked.'}
-                    existing.write(scan_vals)
-                    cr.commit()
-                    return {'status': 'already_registered', 'message': 'Device updated and activated.'}
-
-                # ── 3. Claim the oldest unclaimed Pre-Registered (Pending) record ──
+                # ── 2. Record-less QR: claim the oldest unused Pre-Registered record. ──
                 pending = env['device.registry'].search(
-                    [('mac_address', '=', False), ('status', '=', 'pre_registered')],
+                    [('status', '=', 'pre_registered')],
                     order='id asc', limit=1
                 )
                 if pending:
                     pending.write(scan_vals)
+                    pending._replace_same_hardware()
+                    _clear_awaiting(identifier)
                     cr.commit()
                     _logger.info('QR scan: claimed pending record %s → %s (%s) on db %s',
                                  pending.id, identifier, name, db)
                     return {'status': 'registered', 'message': 'Device registered successfully.'}
 
-                # ── 4. Last resort: create new record ──
-                env['device.registry'].create(scan_vals)
-                cr.commit()
-                _logger.info('QR scan: created device %s (%s) on db %s', identifier, name, db)
-                return {'status': 'registered', 'message': 'Device registered successfully.'}
+                # ── 3. Nothing available — admin must create a fresh record. ──
+                return {
+                    'status': 'used',
+                    'message': 'No available QR. In Odoo, tap New to generate a fresh QR, then scan it.',
+                }
 
         except Exception:
             _logger.exception('Error during QR-scan registration for db=%s', db)
             return {'status': 'error', 'message': 'Server error during registration.'}
+
+    @http.route('/device/init', type='json', auth='none', methods=['POST'], csrf=False)
+    def device_init(self, base_url='', database_name='', device_id='', device_name='', hardware_id='', **kwargs):
+        """
+        App-startup heartbeat. Bumps last_login AND returns the device's current
+        registry status so the app can enforce blocked/deactivated on boot.
+        Auto-registers a brand-new device. Never changes an existing record's
+        status here — so a deactivated/blocked device is never silently
+        reactivated by the heartbeat.
+
+        Response (known):  { "registered": true, "status": "active|deactivated|blocked|pre_registered" }
+        Response (new):    { "registered": false, "just_registered": true }
+        """
+        if not device_id or not _DEVICE_UUID_RE.match(device_id):
+            return {'registered': False, 'error': 'Invalid device_id.'}
+        if not database_name:
+            return {'registered': False, 'error': 'Missing database_name.'}
+
+        database_name = database_name.strip()
+        base_url = (base_url or '').strip().rstrip('/')
+        device_name = ((device_name or '').strip() or 'Unknown App Device')[:256]
+
+        try:
+            with Registry(database_name).cursor() as cr:
+                env = odoo.api.Environment(cr, SUPERUSER_ID, {})
+                # Fetch ALL records for this device id — blocking is device-wide.
+                recs = env['device.registry'].search(
+                    [('device_id', '=', device_id), ('database_name', '=', database_name)],
+                )
+                now = datetime.now()
+                if recs:
+                    newest = recs[0]  # _order = create_date desc → newest first
+                    hw = (hardware_id or '').strip()[:64]
+                    vals = {'last_login': now}
+                    if hw and not newest.hardware_id:
+                        vals['hardware_id'] = hw  # fill in for records made before 19.0.3.2
+                    newest.write(vals)
+                    cr.commit()
+                    # Fail closed: if ANY record for this device is blocked, the
+                    # device is blocked; otherwise the newest record's status wins.
+                    blocked = recs.filtered(lambda r: r.status == 'blocked')
+                    if not blocked and hw:
+                        blocked = env['device.registry'].search([
+                            ('hardware_id', '=', hw),
+                            ('database_name', '=', database_name),
+                            ('status', '=', 'blocked'),
+                        ])
+                    if blocked:
+                        b = blocked[0]  # _order = create_date desc → latest blocked
+                        return {
+                            'registered': True,
+                            'status': 'blocked',
+                            'serial_no': b.serial_no or '',
+                            'last_blocked': str(b.last_blocked or ''),
+                        }
+                    return {'registered': True, 'status': newest.status}
+                if not base_url:
+                    return {'registered': False, 'error': 'Missing base_url for new device.'}
+                env['device.registry'].create({
+                    'device_id': device_id,
+                    'device_name': device_name,
+                    'base_url': base_url,
+                    'database_name': database_name,
+                    'last_login': now,
+                })
+                cr.commit()
+                _logger.info('Device auto-registered via /device/init: id=%s db=%s', device_id, database_name)
+                return {'registered': False, 'just_registered': True}
+        except Exception:
+            _logger.exception('device_init error for db=%s', database_name)
+            return {'registered': False, 'error': 'Server error during init.'}
+
+    @http.route('/device/deactivate', type='json', auth='none', methods=['POST'], csrf=False)
+    def device_deactivate(self, device_id=None, database_name=None, **kwargs):
+        """
+        Ends a device's session — called by the app when the user re-enters
+        Device Config. Flips an 'active' record to 'deactivated'. Leaves
+        'blocked' and 'pre_registered' untouched and never raises.
+
+        A deactivated device cannot silently resume; it must re-scan its QR
+        (/device/register-from-scan sets status back to active).
+
+        Response: { "success": true } if a record was deactivated, else
+                  { "success": false }.
+        """
+        if not device_id or not _DEVICE_UUID_RE.match(device_id):
+            return {'success': False}
+        db = (database_name or request.db or '').strip()
+        if not db:
+            return {'success': False}
+
+        try:
+            with Registry(db).cursor() as cr:
+                env = odoo.api.Environment(cr, SUPERUSER_ID, {})
+                rec = env['device.registry'].search(
+                    [('device_id', '=', device_id), ('database_name', '=', db)],
+                    limit=1,
+                )
+                if rec and rec.status == 'active':
+                    rec.write({'status': 'deactivated', 'last_deactivated': datetime.now()})
+                    cr.commit()
+                    _logger.info('Device deactivated: id=%s db=%s', device_id, db)
+                    return {'success': True}
+            return {'success': False}
+        except Exception:
+            _logger.exception('device_deactivate failed for db=%s', db)
+            return {'success': False}
