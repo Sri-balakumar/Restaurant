@@ -143,10 +143,6 @@ class PosKotPrint(models.Model):
             if not printer_groups:
                 return {'success': False, 'message': 'No items matched any configured printer'}
 
-            names = {}
-            for p in printers:
-                names.setdefault((p.printer_ip, int(p.printer_port)), p.name or '')
-
             out = []
             for (ip, port), group_items in printer_groups.items():
                 built = self._build_receipt_image({**kot_data, 'items': group_items}, return_png=True)
@@ -157,7 +153,6 @@ class PosKotPrint(models.Model):
                 out.append({
                     'printer_ip': ip,
                     'printer_port': int(port),
-                    'printer_name': names.get((ip, int(port)), ''),
                     'data_b64': base64.b64encode(escpos).decode('ascii'),
                     'png_b64': base64.b64encode(png).decode('ascii') if png else '',
                     'item_count': len(group_items),

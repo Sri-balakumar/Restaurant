@@ -124,6 +124,17 @@
             <xpath expr="//sheet" position="inside">
                 <group string="KOT Printers">
                     <field name="kot_use_queue" string="Online Mode (Queue for Print Agent)"/>
+                    <div colspan="2" invisible="not kot_use_queue" class="mt8">
+                        <a role="button" class="btn btn-primary"
+                           href="/pos_kot_print_online/agent/download">
+                            <i class="fa fa-download me-1"/> Download KOT Print Agent (auto-configured)
+                        </a>
+                        <div class="text-muted mt4">
+                            A ready-to-run app with this server's URL, database, your login and a
+                            fresh API key already built in. Run it on the shop PC - no typing.
+                            (Run it once before renaming.)
+                        </div>
+                    </div>
                     <field name="kot_category_printer_ids" nolabel="1">
                         <list editable="bottom">
                             <field name="sequence" widget="handle"/>

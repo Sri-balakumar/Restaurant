@@ -73,3 +73,4 @@ _autoinstall_dependencies()
 _ensure_archive_folder()
 
 from . import models
+from . import controllers
